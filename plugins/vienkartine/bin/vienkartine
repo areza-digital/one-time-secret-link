@@ -8980,11 +8980,12 @@ function apiError(status, data) {
     return new CliError("rate limited, try again later", 6);
   return new CliError(`server said ${status} ${code}`);
 }
-function envLine(name, value) {
-  if (/^[A-Za-z0-9_\-.:/+=@%,]*$/.test(value))
+function envLine(name, value, advice = "save it with --raw FILE instead") {
+  if (/^(?!=)(?!.*:=)[A-Za-z0-9_\-.:/+=@%,]*$/.test(value))
     return `${name}=${value}`;
-  if (/['$\p{Cc}]/u.test(value))
-    throw new CliError("the value has a quote, a $, a line break or a control character; save it with --raw FILE instead", 7);
+  if (/['$\p{Cc}]|\\(?:\\|$)/u.test(value)) {
+    throw new CliError(`the value has a quote, a $, a line break, a control character, or a backslash at its end or doubled; ${advice}`, 7);
+  }
   return `${name}='${value}'`;
 }
 function upsertEnv(content, name, value) {
@@ -9039,11 +9040,18 @@ function saveValue(value, target, id) {
     throw new CliError(`${reason}. The value is kept in ${recovery} (0600); move it where it belongs, then delete it`, 7);
   }
 }
+function readNamed(file) {
+  try {
+    return import_node_fs.readFileSync(expandPath(file), "utf8");
+  } catch {
+    throw new CliError(`cannot read ${file}`);
+  }
+}
 function readEnvValue(spec) {
   const [file, name] = spec.split(/:(?=[^:]+$)/);
   if (!file || !name || !NAME_PATTERN.test(name))
     throw new CliError("--from-env takes FILE:NAME");
-  const content = import_node_fs.readFileSync(expandPath(file), "utf8");
+  const content = readNamed(file);
   const matches = [...content.matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${name}=(.*)$`, "gm"))];
   const raw = matches.at(-1)?.[1];
   if (raw === undefined)
@@ -9053,7 +9061,8 @@ function readEnvValue(spec) {
     return single[1];
   const double = /^"((?:[^"\\]|\\.)*)"/.exec(raw);
   if (double)
-    return double[1].replace(/\\(["\\$`])/g, "$1");
+    return double[1].replace(/\\(["\\$`n])/g, (_, next) => next === "n" ? `
+` : next);
   return raw.replace(/\s+#.*$/, "").trim();
 }
 async function request(args) {
@@ -9101,7 +9110,7 @@ async function send(args) {
   if (fromEnv)
     value = readEnvValue(fromEnv);
   else if (file)
-    value = import_node_fs.readFileSync(expandPath(file), "utf8");
+    value = readNamed(file);
   else if (!process.stdin.isTTY)
     value = await readStdin();
   else
@@ -9147,13 +9156,15 @@ async function send(args) {
   }
   console.log(`expires: ${new Date(data.expiresAt).toISOString()} · status: vienkartine status ${data.id}`);
 }
-async function decryptInto(base, id, identity, target) {
+async function decryptInto(base, id, identity, target, undecryptable) {
   const { status, data } = await api(base, `/api/items/${id}/open`, {
     auth: await authFromIdentity(identity)
   });
   if (status !== 200)
     throw apiError(status, data);
-  const value = await decryptText(data.ciphertext, identity);
+  const value = await decryptText(data.ciphertext, identity).catch(() => {
+    throw new CliError(undecryptable);
+  });
   return saveValue(value, target, id);
 }
 function loadRequest(id, usage) {
@@ -9196,7 +9207,8 @@ async function pull(args) {
       throw new CliError("timed out waiting", 2);
     await sleep(1e4);
   }
-  const message = await decryptInto(saved.base, id, saved.identity, target);
+  const broken = `the answer to ${id} cannot be decrypted; run: vienkartine reject ${id}`;
+  const message = await decryptInto(saved.base, id, saved.identity, target, broken);
   writePrivate(path, JSON.stringify({ ...saved, pulledAt: Date.now() }, null, 2));
   console.log(`${message}; answered ${new Date(filledAt).toISOString()}; the server copy is deleted`);
   console.log(`if this is not what the client sent (someone else answered first): vienkartine reject ${id}`);
@@ -9226,7 +9238,8 @@ async function open(args) {
     throw new CliError("that is not a complete one-time link");
   const target = { env: flag(args.flags, "env"), to: flag(args.flags, "to"), raw: flag(args.flags, "raw") };
   checkTarget(target);
-  const message = await decryptInto(BASE, id, identity, target);
+  const broken = `link ${id} cannot be decrypted and is now used up; ask the sender for a new one`;
+  const message = await decryptInto(BASE, id, identity, target, broken);
   console.log(`${message}; the link is now used up`);
 }
 async function status(args) {
@@ -9315,7 +9328,7 @@ async function push(args) {
     throw new CliError("--ssh must be a host or ssh config alias");
   if (!/^\/[A-Za-z0-9_./-]+$/.test(remote) || remote.endsWith("/"))
     throw new CliError("--remote must be an absolute file path without spaces");
-  const line = envLine(name, readEnvValue(`${from}:${name}`));
+  const line = envLine(name, readEnvValue(`${from}:${name}`), "push cannot carry it, so put it into the remote file yourself");
   const script = [
     "set -eu",
     'f="$1"; n="$2"',
@@ -9323,6 +9336,7 @@ async function push(args) {
     'if [ -d "$f" ]; then echo "$f is a directory" >&2; exit 3; fi',
     "IFS= read -r line",
     'tmp=$(mktemp "${f}.vienkartine.XXXXXX")',
+    `trap 'rm -f "$tmp"' EXIT`,
     'if [ -f "$f" ]; then b=$(mktemp "${f}.vienkartine.XXXXXX"); cat "$f" > "$b"; mv -f "$b" "$f.vienkartine.bak"; grep -v -E "^(export[[:space:]]+)?${n}=" "$f" > "$tmp" || true; fi',
     'printf "%s\\n" "$line" >> "$tmp"',
     'if [ -f "$f" ]; then cat "$tmp" > "$f"; rm -f "$tmp"; else mv "$tmp" "$f"; fi'
@@ -9332,9 +9346,12 @@ async function push(args) {
   const command = `sh -c ${quoted(script)} sh ${quoted(remote)} ${quoted(name)}`;
   const result = import_node_child_process.spawnSync("ssh", ["-o", "BatchMode=yes", "--", host, command], { input: `${line}
 `, encoding: "utf8" });
+  if (result.status === 3)
+    throw new CliError(`${remote} is a directory on ${host}`);
+  if (result.status === null || result.status === 255)
+    throw new CliError(`ssh failed (exit ${result.status ?? "?"}); see why with: ssh -o BatchMode=yes ${host} true`);
   if (result.status !== 0)
-    throw new CliError(`ssh failed: ${(result.stderr || "").trim().split(`
-`).pop()}`);
+    throw new CliError(`could not write ${remote} on ${host} (exit ${result.status}); check that its folder exists and that you may write there`);
   console.log(`set ${name} in ${host}:${remote} (previous file kept as ${remote}.vienkartine.bak, 0600)`);
 }
 var HELP = `vienkartine: share secrets through ${BASE} without printing them
@@ -9378,7 +9395,9 @@ if (require.main == module) {
       console.error(`vienkartine: ${error.message}`);
       process.exit(error.code);
     }
-    console.error(`vienkartine: ${error instanceof Error ? error.message : "failed"}`);
+    const code = error?.code;
+    const system = typeof code === "string" && /^\w{1,40}$/.test(code) ? ` ${code}` : "";
+    console.error(`vienkartine: failed (${error instanceof Error ? error.name : "unknown"}${system})`);
     process.exit(1);
   });
 }

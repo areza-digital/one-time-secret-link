@@ -128,8 +128,9 @@ bun install
 4. Open the `workers.dev` address that wrangler printed, create a one-time link, open it in a private window, click
    Show, and reload: the second view must say the link was already opened.
 
-`workers_dev` is `true` in the shipped config, so the instance is also reachable at its `workers.dev` hostname. Set it to
-`false` once your own domain works if you do not want a second address.
+`workers_dev` is `true` in the shipped config, so that an instance works without a domain of your own, at its
+`workers.dev` hostname. Once your own domain works, set it to `false`: your zone's rules, a rate limiting rule included,
+do not apply to that second address.
 
 ## Custom domain
 
@@ -152,12 +153,19 @@ at the time of writing; the dashboard moves things around.
 - **Turn off JavaScript Detections, Rocket Loader, Email Obfuscation, Zaraz and Web Analytics auto-injection** for this
   hostname. They add scripts to pages. Inline ones are blocked by the CSP, but the CSP allows same-origin scripts, which
   includes anything served from `/cdn-cgi/`. A Configuration Rule can switch these off for just the hostname.
-- Optionally add a rate limiting rule for `/api/*` in the zone as an extra layer. The CLI waits and retries once when
-  it gets an HTML 429, which is what a zone rule returns.
+- Add a rate limiting rule that matches only the paths listed in `run_worker_first` in `wrangler.jsonc`. A limit on
+  every path, tight enough to help, would block ordinary visitors of every site in the zone. Zone rules run before the
+  Worker, so a blocked request does not count against the daily request quota (see [Plans and limits](#plans-and-limits)).
+  A Free zone has [one such rule](https://developers.cloudflare.com/waf/rate-limiting-rules/), which matches on the path
+  only, so it applies to the same paths on the zone's other host names. It does not cover the Worker's `workers.dev`
+  address, which is not behind your zone: the shipped `wrangler.jsonc` leaves it on, so set `workers_dev` to `false` and
+  deploy once your own domain works. Even then the rule does not cover every request that starts the Worker: it narrows
+  the risk and does not remove it. The CLI waits and retries once when it gets an HTML 429, which is what a zone rule
+  returns.
 - Leave HSTS to the Worker: it already sends `Strict-Transport-Security: max-age=31536000; includeSubDomains`.
 
-After the changes, run `bun run verify https://secret.example.com` (below). It fails if the home page references a script
-outside `/assets/`.
+After the changes, run `bun run verify https://secret.example.com` (below). It fails if a page references a script
+outside `/assets/`, redirects, or has another Content-Security-Policy than the code sends.
 
 ## Operator token
 
@@ -245,10 +253,14 @@ nobody can check out. If a release adds a Durable Object migration, wrangler app
 
 ## Verifying your deployment
 
-From a clean checkout of the commit shown in the footer:
+Run the newest release's `verify` first. Check out the commit the site names (it is in the footer) only if every page
+said ok, then run it again from there. A tampered site can name an old commit whose `verify` checks less.
 
 ```bash
-git checkout <commit>
+git checkout main && git pull                 # the newest release's checks
+bun install
+bun run verify https://secret.example.com     # if the commits differ, it ends by naming the one to check out
+git checkout <that commit>                    # only if every page above said ok
 bun install
 bun run verify https://secret.example.com
 ```
@@ -258,9 +270,11 @@ every deploy and after every change to the zone settings.
 
 ## Plans and limits
 
-The free Workers plan works for a private or low-traffic instance. The shipped rate limits keep any one address in
-check, but a distributed attacker can exhaust the daily quotas of the free plan, and the instance then stops until the
-quota resets. If the instance is public, use Workers Paid.
+The free Workers plan works for a private or low-traffic instance. An account on it has 100,000 Worker requests a day,
+and one address can use them all: the shipped rate limits run inside the Worker, so a request they refuse has been
+counted already. The instance then stops until 00:00 UTC, and so do the account's other Workers. If the instance is
+public, use Workers Paid. A rate limiting rule in your zone also helps, but on a Free zone it only narrows the risk
+([details](threat-model.md#quota-exhaustion-on-the-free-plan)).
 
 Limits built into the code: text up to 10,000 characters, ciphertext up to 48 KiB, labels up to 140 characters,
 lifetimes of 1 hour to 7 days, 500 anonymous creates per hour for the whole instance.
@@ -274,5 +288,5 @@ lifetimes of 1 hour to 7 days, 500 anonymous creates per hour for the whole inst
 | Pages mention `example.com` or `abuse@example.com` | `VK_ORIGIN` or `VK_CONTACT` was not set at build time |
 | Search engines index too much or too little | Check `INDEXABLE` in `wrangler.jsonc`, then rebuild so the pages follow it |
 | `429` while testing | The per-minute limits (create 6, fill 10, open 20, read 60); wait a minute, or use the operator token |
-| `verify` reports a script outside `/assets/` or a CSP that is not `'self'` | A zone feature or rule is modifying the pages; see the zone settings |
+| `verify` reports a script outside `/assets/`, another Content-Security-Policy, a redirect or a `Content-Type` that does not declare UTF-8 HTML | A zone feature or rule is modifying or redirecting the pages; see the zone settings. Run `verify` against the address the pages are served from |
 | Errors about quotas | You are on the free plan and have used the daily allowance |

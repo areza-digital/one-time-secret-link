@@ -133,7 +133,7 @@ These hold **when the JavaScript your browser runs is the code in this repositor
 | Downgrade to a classic key on requests | Only post-quantum recipients (`age1pq1...`) are accepted | `src/shared/protocol.ts` |
 | Phishing through request labels | Invisible and format characters stripped (categories Cf, Cc, Co, Cs, plus joiners, fillers and variation selectors); symbols and emoji refused; words mixing Latin with Cyrillic, Greek, Armenian or Cherokee letters refused; reserved words matched after folding case, accents and lookalike letters; anonymous labels shown as a quote under a warning | `src/shared/protocol.ts`, `src/web/app.ts` |
 | Someone else answers a request first | The 409 page shows when it was answered; the requester sees the answer time and can reject it; the CLI prints the answer time | `src/worker/box.ts`, `src/web/app.ts`, `cli/vienkartine.ts` |
-| Abuse and flooding | Workers Rate Limiting bindings per minute (create 6, fill 10, open 20, read 60 per IP key) run before any Durable Object is touched; then hourly Durable Object counters per IP hash (create 30, fill 30, open/revoke/reopen 60); a global cap of 500 anonymous creates per hour; the limiter stops writing once a limit is exceeded; static files skip the Worker | `src/worker/index.ts`, `src/worker/limiter.ts`, `wrangler.jsonc` |
+| Abuse and flooding | Workers Rate Limiting bindings per minute (create 6, fill 10, open 20, read 60 per IP key) run before any Durable Object is touched; then hourly Durable Object counters per IP hash (create 30, fill 30, open/revoke/reopen 60); a global cap of 500 anonymous creates per hour; the limiter stops writing once a limit is exceeded; static files skip the Worker. These do not protect the free plan's daily quotas (see [Known limits](#quota-exhaustion-on-the-free-plan)) | `src/worker/index.ts`, `src/worker/limiter.ts`, `wrangler.jsonc` |
 | Oversized or malformed requests | Body read as a stream with a 64 KiB cap; ciphertext at most 48 KiB; text at most 10,000 characters; strict id, token, TTL and armor checks | `src/worker/index.ts`, `src/shared/protocol.ts` |
 | Abuse of the operator's reputation | Operator takedown (`revoke --admin`) puts an item in the `removed` state with its own message | `src/worker/box.ts`, `src/web/app.ts` |
 | Missing salt weakens IP hashes | The API fails closed: anonymous requests get 500 until `IP_SALT` is set | `src/worker/index.ts` |
@@ -141,7 +141,7 @@ These hold **when the JavaScript your browser runs is the code in this repositor
 | CLI: token or key sent to the wrong host | `https` only (or localhost); redirects refused; links on other hosts refused; operator token pinned to its URL | `cli/vienkartine.ts` |
 | CLI: secret burned but lost | Target checked before the open call; a failed save keeps the value in a 0600 recovery file | `cli/vienkartine.ts` |
 | CLI: a hostile or compromised instance | The item id, expiry and manage token in the server's answer are checked before the id becomes a file name; error codes and states from the server are printed only when they are plain words, so no terminal escape sequences | `cli/vienkartine.ts` |
-| CLI: secrets written unsafely | Atomic 0600 writes with random temp names; env values with `'`, `$`, line breaks or control characters refused; the previous file kept as `.vienkartine.bak`; secrets never printed | `cli/vienkartine.ts` |
+| CLI: secrets written unsafely | Atomic 0600 writes with random temp names; env values with `'`, `$`, line breaks, control characters, or a backslash at the end or doubled refused; the previous file kept as `.vienkartine.bak`; secrets never printed | `cli/vienkartine.ts` |
 | Supply chain | One runtime dependency, `age-encryption` 0.3.1 (pinned), with its `@noble/*` and `@scure/base` dependencies; `bun.lock` committed; CI installs with `--frozen-lockfile`; CI actions pinned to commit SHAs; Dependabot waits 7 days before proposing a release | `package.json`, `.github/` |
 
 ## Known limits
@@ -216,10 +216,18 @@ with access to the account.
 
 ### Quota exhaustion on the free plan
 
-The rate limits keep one address from using much, but a distributed attacker can use up the Workers and Durable
-Objects daily quotas of the free plan. The service then stops until the quota resets. Anonymous creation can also be
-kept down by staying under the per-address limits across many addresses, because the global cap of 500 creates per
-hour is shared. Public instances should use Workers Paid, where this becomes a cost instead of an outage.
+On the Workers Free plan a single address can use up the day's requests of the whole Cloudflare account. The instance
+then stops until the next day: nobody can create, answer or open a link, a link that expires meanwhile is lost unread,
+and the account's other Workers stop too. The rate limits in this project do not protect the free plan's daily quotas,
+neither the Worker's nor the Durable Objects'. Several addresses can also keep anonymous creation closed, because the
+cap on creates for the whole instance is shared.
+
+What helps:
+
+- **Workers Paid**, where this becomes a cost instead of an outage. A public instance belongs on it.
+- A **rate limiting rule** in the Cloudflare zone. Such rules run before the Worker, so a blocked request is not
+  counted. On a Free zone this only narrows the risk; see
+  [Cloudflare zone settings](self-hosting.md#cloudflare-zone-settings).
 
 ### Other limits
 
@@ -256,12 +264,17 @@ hour is shared. Public instances should use Workers Paid, where this becomes a c
 ## What `bun run verify` checks
 
 `scripts/verify.ts` fetches both landing pages (`/`, `/en`) and the six app pages (`/s`, `/r` and `/o`, each also
-under `/en`, with a fresh random id each run) and reads `vk-commit`. After you check out that commit, it:
+under `/en`, with a fresh random id each run) and reads `vk-commit`. Run the newest release's `verify` first: the
+commit's name comes from the site, and an older `verify` checks less. Check out that commit only if every page said ok.
+With it checked out, the script:
 
-1. checks on every page that it names the same commit and that the CSP `script-src` is exactly `'self'`, and warns if
-   `require-trusted-types-for 'script'` is missing;
-2. fails if a page has any `<script>` that loads code from outside `/assets/`, matching tags and attributes without
-   regard to case and counting an SVG `<script href>` (`scripts/scan-scripts.ts`), and warns about inline scripts that
+1. checks on every page that it names the same commit, arrives with status 200 (a redirect is not followed), without a
+   `Refresh` header and as HTML in UTF-8 (`text/html; charset=utf-8`, or plain `text/html`, which Cloudflare sends for
+   static pages, on a page whose head starts with `<meta charset="utf-8">`), and that its `Content-Security-Policy`
+   header is exactly the one in `src/worker/csp.ts`;
+2. fails if a page has a `<script>` that loads code from outside `/assets/` (an SVG `<script href>` included), an `on…`
+   attribute, a `srcdoc` frame, a meta refresh, a link with `ping`, a `<script` that its tokenizer does not read as a tag (in a comment, a
+   value or raw text), or bytes that are not UTF-8 text (`scripts/scan-scripts.ts`), and warns about inline scripts that
    are not JSON data;
 3. checks that your checkout matches the commit (and warns about a `-dirty` site, a dirty checkout, or a different Bun
    version);
@@ -301,13 +314,14 @@ Before you run a public instance. The [self-hosting guide](self-hosting.md) has 
 **Worker**
 
 - [ ] `IP_SALT` is set as a secret, from `openssl rand -base64 32`, and never committed.
-- [ ] Use Workers Paid if the instance is public.
+- [ ] Use Workers Paid if the instance is public. On the free plan one address can stop it for the rest of the day.
 - [ ] `VERIFIED_NAME`, `INDEXABLE` and `RESERVED_LABEL_WORDS` are set in `wrangler.jsonc` (not only in the dashboard),
       so that the pages and the Worker agree. `RESERVED_LABEL_WORDS` replaces the defaults when it is not empty: include
       your brand and local banks.
 - [ ] Workers Logs stay off (`observability.enabled: false`), or you accept that URLs with item ids and request headers
       are logged.
-- [ ] You know whether you want the `workers.dev` address to stay reachable (`workers_dev` in `wrangler.jsonc`).
+- [ ] You know whether you want the `workers.dev` address to stay reachable (`workers_dev` in `wrangler.jsonc`). Your
+      zone's rules, a rate limiting rule included, do not apply to it.
 
 **Cloudflare zone**
 
@@ -328,7 +342,7 @@ Before you run a public instance. The [self-hosting guide](self-hosting.md) has 
       `vienkartine revoke <id> --admin`.
 - [ ] The operator token is generated, only its SHA-256 is stored on the server, and the token itself is kept in a
       password manager or a 0600 file.
-- [ ] After every deploy, run `bun run verify https://your.host` from a checkout of the commit shown in the footer.
+- [ ] After every deploy, run `bun run verify https://your.host` from the checkout you deployed.
 - [ ] Update regularly: read the [changelog](../CHANGELOG.md), `git pull`, `bun install`, deploy, verify.
 - [ ] Your page copy (if you override it in a theme) still describes what your deployment does, for example if you
       turn logging on.

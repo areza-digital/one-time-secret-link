@@ -173,7 +173,7 @@ const lt = (c: SiteConfig, who: string) => ({
       },
       ...(c.publicSource === false ? [] : [{
         q: "Kaip patikrinti, ar svetainė naudoja paskelbtą kodą?",
-        a: `Kodas paskelbtas adresu ${c.repoUrl}. Puslapio apačioje nurodyta versija. Atsisiuntę tą versiją, paleiskite „bun run verify ${c.origin}“: komanda palygins šios svetainės „JavaScript“ failus su jos kodu.`,
+        a: `Kodas paskelbtas adresu ${c.repoUrl}. Atsisiuntę naujausią versiją, paleiskite „bun run verify ${c.origin}“: komanda patikrins puslapius ir palygins šios svetainės „JavaScript“ failus su kodu. Jei puslapių patikra sėkminga, bet svetainė naudoja kitą versiją, komanda ją nurodys: pereikite prie tos versijos ir paleiskite komandą dar kartą.`,
       }]),
       {
         q: "Kaip pranešti apie piktnaudžiavimą?",
@@ -465,7 +465,7 @@ const en = (c: SiteConfig, who: string): Copy => ({
       },
       ...(c.publicSource === false ? [] : [{
         q: "How can I check that this site runs the published code?",
-        a: `The code is published at ${c.repoUrl}. The version is shown at the bottom of every page. In a copy of that version, run “bun run verify ${c.origin}” to compare this site's JavaScript with its code.`,
+        a: `The code is published at ${c.repoUrl}. In a copy of the newest version, run “bun run verify ${c.origin}”: it checks the pages and compares this site's JavaScript with the code. If every page passes but the site runs another version, the command names it: switch to that version and run the command again.`,
       }]),
       {
         q: "How do I report abuse?",
