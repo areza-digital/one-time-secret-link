@@ -228,14 +228,19 @@ function apiError(status: number, data: unknown): CliError {
 // ---------- writing values without printing them ----------
 
 /**
- * NAME=value in a form that `. file` and the dotenv parsers (Node, Bun, phpdotenv, python-dotenv) all read back
- * unchanged: bare when plain, single-quoted otherwise. Values with ', $ or a line break can't be written safely.
+ * NAME=value in a form that `. file` and the .env loaders of Node and Bun read back unchanged: bare when plain,
+ * single-quoted otherwise. A value with ', $ or a line break can't be written so that all of them do, nor can one with a
+ * backslash at its end or doubled. `advice` ends the message for such a value.
  */
-export function envLine(name: string, value: string): string {
-  if (/^[A-Za-z0-9_\-.:/+=@%,]*$/.test(value)) return `${name}=${value}`;
-  // Bun's .env loader expands $VAR even inside single quotes, so $ can't round-trip either; control characters
-  // (terminal escapes, NUL) never belong in an env file.
-  if (/['$\p{Cc}]/u.test(value)) throw new CliError("the value has a quote, a $, a line break or a control character; save it with --raw FILE instead", 7);
+export function envLine(name: string, value: string, advice = "save it with --raw FILE instead"): string {
+  // Bare where possible: docker --env-file keeps quotes as part of the value. Not for =x or a:=x, which zsh, the macOS
+  // default, reads as the path of the command x.
+  if (/^(?!=)(?!.*:=)[A-Za-z0-9_\-.:/+=@%,]*$/.test(value)) return `${name}=${value}`;
+  // Even inside single quotes Bun's .env loader expands $VAR and reads \' as a quote, so a value ending in \ takes the
+  // settings after it into itself, and python-dotenv reads \\ as one. Control characters never belong in an env file.
+  if (/['$\p{Cc}]|\\(?:\\|$)/u.test(value)) {
+    throw new CliError(`the value has a quote, a $, a line break, a control character, or a backslash at its end or doubled; ${advice}`, 7);
+  }
   return `${name}='${value}'`;
 }
 
@@ -292,19 +297,29 @@ function saveValue(value: string, target: Target, id: string): string {
   }
 }
 
+/** A file the user named. Says which one when it can't be read, because the last-resort handler prints no detail. */
+function readNamed(file: string): string {
+  try {
+    return readFileSync(expandPath(file), "utf8");
+  } catch {
+    throw new CliError(`cannot read ${file}`);
+  }
+}
+
 /** Reads NAME from an env file the way `. file` would: the last definition wins, quotes are honoured, and an
- * unquoted value ends at a ` #` comment. */
+ * unquoted value ends at a ` #` comment. Unlike sh, \n in double quotes is a line break, as Bun, Node and
+ * python-dotenv read it. */
 export function readEnvValue(spec: string): string {
   const [file, name] = spec.split(/:(?=[^:]+$)/);
   if (!file || !name || !NAME_PATTERN.test(name)) throw new CliError("--from-env takes FILE:NAME");
-  const content = readFileSync(expandPath(file), "utf8");
+  const content = readNamed(file);
   const matches = [...content.matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${name}=(.*)$`, "gm"))];
   const raw = matches.at(-1)?.[1];
   if (raw === undefined) throw new CliError(`${name} not found in ${file}`);
   const single = /^'([^']*)'/.exec(raw);
   if (single) return single[1];
   const double = /^"((?:[^"\\]|\\.)*)"/.exec(raw);
-  if (double) return double[1].replace(/\\(["\\$`])/g, "$1");
+  if (double) return double[1].replace(/\\(["\\$`n])/g, (_, next) => (next === "n" ? "\n" : next));
   return raw.replace(/\s+#.*$/, "").trim();
 }
 
@@ -354,7 +369,7 @@ async function send(args: ReturnType<typeof parseArgs>): Promise<void> {
   const fromEnv = flag(args.flags, "from-env");
   let value: string;
   if (fromEnv) value = readEnvValue(fromEnv);
-  else if (file) value = readFileSync(expandPath(file), "utf8");
+  else if (file) value = readNamed(file);
   else if (!process.stdin.isTTY) value = await readStdin();
   else throw new CliError("pipe the secret on stdin, or use --file FILE or --from-env FILE:NAME (never put it in argv)");
   if (!value.trim()) throw new CliError("the secret is empty");
@@ -397,12 +412,15 @@ async function send(args: ReturnType<typeof parseArgs>): Promise<void> {
   console.log(`expires: ${new Date(data.expiresAt).toISOString()} · status: vienkartine status ${data.id}`);
 }
 
-async function decryptInto(base: string, id: string, identity: string, target: Target): Promise<string> {
+async function decryptInto(base: string, id: string, identity: string, target: Target, undecryptable: string): Promise<string> {
   const { status, data } = await api<{ ciphertext: string }>(base, `/api/items/${id}/open`, {
     auth: await authFromIdentity(identity),
   });
   if (status !== 200) throw apiError(status, data);
-  const value = await decryptText(data.ciphertext, identity);
+  // The library's error quotes what it read, and whoever answered wrote that: none of it is printed.
+  const value = await decryptText(data.ciphertext, identity).catch(() => {
+    throw new CliError(undecryptable);
+  });
   return saveValue(value, target, id);
 }
 
@@ -440,7 +458,8 @@ async function pull(args: ReturnType<typeof parseArgs>): Promise<void> {
     if (Date.now() > deadline) throw new CliError("timed out waiting", 2);
     await sleep(10_000);
   }
-  const message = await decryptInto(saved.base, id, saved.identity, target);
+  const broken = `the answer to ${id} cannot be decrypted; run: vienkartine reject ${id}`;
+  const message = await decryptInto(saved.base, id, saved.identity, target, broken);
   // The local key stays until the request expires, so a wrong answer can still be rejected (it can't decrypt anything now).
   writePrivate(path, JSON.stringify({ ...saved, pulledAt: Date.now() }, null, 2));
   console.log(`${message}; answered ${new Date(filledAt).toISOString()}; the server copy is deleted`);
@@ -471,7 +490,8 @@ async function open(args: ReturnType<typeof parseArgs>): Promise<void> {
   if (!ID_PATTERN.test(id) || !isIdentity(identity)) throw new CliError("that is not a complete one-time link");
   const target: Target = { env: flag(args.flags, "env"), to: flag(args.flags, "to"), raw: flag(args.flags, "raw") };
   checkTarget(target);
-  const message = await decryptInto(BASE, id, identity, target);
+  const broken = `link ${id} cannot be decrypted and is now used up; ask the sender for a new one`;
+  const message = await decryptInto(BASE, id, identity, target, broken);
   console.log(`${message}; the link is now used up`);
 }
 
@@ -556,7 +576,7 @@ async function push(args: ReturnType<typeof parseArgs>): Promise<void> {
   if (!NAME_PATTERN.test(name)) throw new CliError("--env must be a variable name");
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.@-]*$/.test(host)) throw new CliError("--ssh must be a host or ssh config alias");
   if (!/^\/[A-Za-z0-9_./-]+$/.test(remote) || remote.endsWith("/")) throw new CliError("--remote must be an absolute file path without spaces");
-  const line = envLine(name, readEnvValue(`${from}:${name}`));
+  const line = envLine(name, readEnvValue(`${from}:${name}`), "push cannot carry it, so put it into the remote file yourself");
 
   // Keeps the owner and mode of an existing file (cat >) so the app can still read it, makes a 0600 file otherwise,
   // and leaves one 0600 backup. Refuses directories.
@@ -567,6 +587,7 @@ async function push(args: ReturnType<typeof parseArgs>): Promise<void> {
     'if [ -d "$f" ]; then echo "$f is a directory" >&2; exit 3; fi',
     "IFS= read -r line",
     'tmp=$(mktemp "${f}.vienkartine.XXXXXX")',
+    "trap 'rm -f \"$tmp\"' EXIT", // a failed write must not leave the new value beside the file
     // The backup goes through a fresh temp file and mv, so a symlink planted at the backup path is replaced, not followed.
     'if [ -f "$f" ]; then b=$(mktemp "${f}.vienkartine.XXXXXX"); cat "$f" > "$b"; mv -f "$b" "$f.vienkartine.bak"; grep -v -E "^(export[[:space:]]+)?${n}=" "$f" > "$tmp" || true; fi',
     'printf "%s\\n" "$line" >> "$tmp"',
@@ -575,7 +596,10 @@ async function push(args: ReturnType<typeof parseArgs>): Promise<void> {
   const quoted = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
   const command = `sh -c ${quoted(script)} sh ${quoted(remote)} ${quoted(name)}`;
   const result = spawnSync("ssh", ["-o", "BatchMode=yes", "--", host, command], { input: `${line}\n`, encoding: "utf8" });
-  if (result.status !== 0) throw new CliError(`ssh failed: ${(result.stderr || "").trim().split("\n").pop()}`);
+  // What the remote side wrote is not printed, only how it ended. ssh's own failures are 255; the rest is the script's.
+  if (result.status === 3) throw new CliError(`${remote} is a directory on ${host}`);
+  if (result.status === null || result.status === 255) throw new CliError(`ssh failed (exit ${result.status ?? "?"}); see why with: ssh -o BatchMode=yes ${host} true`);
+  if (result.status !== 0) throw new CliError(`could not write ${remote} on ${host} (exit ${result.status}); check that its folder exists and that you may write there`);
   console.log(`set ${name} in ${host}:${remote} (previous file kept as ${remote}.vienkartine.bak, 0600)`);
 }
 
@@ -621,7 +645,10 @@ if (import.meta.main) {
       console.error(`vienkartine: ${error.message}`);
       process.exit(error.code);
     }
-    console.error(`vienkartine: ${error instanceof Error ? error.message : "failed"}`);
+    // Name and system code (EACCES, ENOSPC) only: a library's message can quote what the server or an answerer sent.
+    const code = (error as { code?: unknown } | null)?.code;
+    const system = typeof code === "string" && /^\w{1,40}$/.test(code) ? ` ${code}` : "";
+    console.error(`vienkartine: failed (${error instanceof Error ? error.name : "unknown"}${system})`);
     process.exit(1);
   });
 }

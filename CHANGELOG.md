@@ -2,6 +2,46 @@
 
 All notable changes to this project are listed here. The project follows [semantic versioning](https://semver.org).
 
+## 0.4.1 (2026-12-28)
+
+Fixes from a security review of the 0.4.0 code. Details of every finding are in
+[docs/security-reviews.md](docs/security-reviews.md#security-review-2026-12-26). The Claude Code plugin is 0.1.1 and
+carries the CLI fixes.
+
+### Security fixes
+
+- The CLI printed the age library's error for an answer it could not decrypt, and that error quotes the answer: whoever
+  answered a request first could put their own text on the screen of the person, or in front of the assistant, running
+  `pull`. It now prints only the id and what to do next. Any other unexpected error shows its name and the system's
+  code only, and a failed `push` shows its exit status, not the remote side's words (Medium).
+- `bun run verify` accepted tampered pages: a `>` inside a quoted value hid a script's `src`; a directive added beside
+  `script-src` was not read; a page served as UTF-16, an escaped `srcdoc` frame, a redirect, a `Refresh` header and a
+  meta refresh all went unnoticed, and so did a link with `ping`, which sends the page's address with the key in it
+  (Medium).
+- A tampered site could name an older commit, and the documented steps then ran that commit's weaker `verify`. It now
+  suggests no checkout after a failed page, and the guides say to run the newest release's `verify` first (Low).
+- A value that ends in a backslash, or has two in a row, is no longer written to an env file: Bun read a value ending in
+  one past its closing quote, into the settings after it, and python-dotenv reads two as one. Save it with `--raw FILE`
+  (Low).
+- A value that starts with `=`, or has `:=` in it, is now written in single quotes. zsh, the shell macOS starts with,
+  read a bare one as a command: it printed part of the value in its error and dropped that setting and every one after
+  it, or put the command's path in the value. Any other `=` stays bare (Low).
+- `push` no longer leaves a private copy with the new value beside a remote file that it cannot write (Low).
+
+### Changed
+
+- `bun run verify` is stricter. It now also fails an instance whose `Content-Security-Policy` differs in any way from the
+  one the code sends, whose pages redirect (run it against the address that serves them) or are not declared as UTF-8
+  (`text/html; charset=utf-8`, or plain `text/html` on a page that starts with `<meta charset="utf-8">`), or whose theme
+  adds an `on…` attribute, a meta refresh, a `srcdoc` frame, a link with `ping` or `<script` in an HTML
+  comment.
+- `push` no longer advises `--raw`, which it does not have, for a value it cannot carry, and blames ssh only when ssh
+  itself failed. An unexpected error shows the system's code beside its name, for example `EACCES`.
+- `push` and `send --from-env` read `\n` inside double quotes as a line break, as Bun, Node and python-dotenv do, so
+  `push` refuses such a value.
+- The README, the threat model and the self-hosting guide now say that one address can use up the daily Worker requests
+  of Cloudflare's free plan, and what helps. They said it took a distributed attacker.
+
 ## 0.4.0 (2026-11-10)
 
 ### Added

@@ -1,7 +1,7 @@
 {
   "name": "vienkartine",
   "displayName": "Vienkartine secret requests",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Get an API key or password from a person without it passing through the chat: the assistant creates a request link, the person types the secret into a web page, and it is saved to a private file the assistant never reads.",
   "author": {
     "name": "Areza Digital",

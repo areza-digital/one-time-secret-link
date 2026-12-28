@@ -9,6 +9,7 @@ reports are in [reviews/](reviews/); the 2026-10-22 check is summarized in [SECU
 | [security-2026-10-12.md](reviews/security-2026-10-12.md) | 2026-10-12 | Code review of the Worker, the shared code, the browser code, the page copy and the CLI, with local experiments |
 | [security-2026-10-13-pentest.md](reviews/security-2026-10-13-pentest.md) | 2026-10-13 | Hands-on penetration test against a local Worker, the CLI and, read-only, the pilot deployment |
 | [Below](#security-check-2026-10-22) and in [SECURITY.md](../SECURITY.md#latest-check-2026-10-22) | 2026-10-22 | Dependency audit, static analysis, secret scan of the history, manual review and probes against a local Worker, after the repository became public |
+| [Below](#security-review-2026-12-26) | 2026-12-26 | Review of the 0.4.0 code with local experiments, by the project's own team |
 
 What this is and is not:
 
@@ -29,6 +30,7 @@ Status values:
 | Fixed in 0.1.0 | Fixed in the pilot, after the first review |
 | Fixed in 0.2.0 | Fixed in the public release, after the penetration test |
 | Fixed in 0.3.0 | Fixed after the check of 2026-10-22 |
+| Fixed in 0.4.1 | Fixed after the review of 2026-12-26 |
 | Partly fixed | The main problem is fixed; a smaller part is still open and described |
 | Mitigated | Made harder or less harmful; a residual risk is described |
 | Accepted limit | Not changed. It is a design limit or a trade-off, documented in the [threat model](threat-model.md) |
@@ -70,7 +72,7 @@ Numbers are the report's own. Item 13 in the report bundles several carry-overs,
 |---|---|---|---|---|
 | 1 | A `.env` or `bunfig.toml` in the working directory takes over the CLI: it receives the operator token and the CLI prints an attacker's "safe to email" link | High (conditional) | Fixed in 0.2.0 | The CLI's shebang starts Bun with `--no-env-file --config=/dev/null`, and the operator token is pinned to its URL (`VIENKARTINE_OPERATOR_URL`) and sent only there. If you start the CLI without the shebang, pass the same flags yourself (see the README) |
 | 2 | The anonymous-label filter is bypassable, so a request could show a fake "Verified" line as its headline | Medium | Fixed in 0.2.0 | Category-based stripping of invisible and format characters, lookalike folding, refusal of words that mix scripts, a symbol allowlist, whole-word phishing terms (PIN, Smart-ID, bank names), and anonymous labels shown as a quote under the warning. Unit tests reproduce the report's cases |
-| 3 | Availability: a few IPs can take the public tool down for an hour, or the whole service until 00:00 UTC | Medium | Mitigated | Rate Limiting bindings run before any Durable Object; reads skip the Durable Object limiter when `RL_READ` is bound; the limiter stops writing over the limit. Remaining: on the free plan a distributed attacker can exhaust the daily quotas, and the global cap of 500 anonymous creates per hour can be kept used up. Public instances should use Workers Paid |
+| 3 | Availability: a few IPs can take the public tool down for an hour, or the whole service until 00:00 UTC | Medium | Operator setting | Rate Limiting bindings run before any Durable Object; reads skip the Durable Object limiter when `RL_READ` is bound; the limiter stops writing over the limit. These run inside the Worker, so on the free plan one address can still use up the 100,000 Worker requests a day, and the global cap of 500 anonymous creates per hour can be kept used up. Public instances should use Workers Paid. Until 2026-12-26 this row said Mitigated and named only a distributed attacker |
 | 4 | The language switch put the key back after a reveal and raised a false "intercepted" alarm | Low | Fixed in 0.2.0 | The fragment is also removed from the language switch link |
 | 5 | `/en/_app/*` page shells were served | Low | Fixed in 0.2.0 | The route check covers `/en/_app/` like `/_app/` |
 | 6 | `pull` overwrote an env value without a backup, so rejecting an attacker's answer could not restore the earlier value | Low | Fixed in 0.2.0 | When `pull` or `open` replaces a value, the previous file is kept as `<file>.vienkartine.bak` (mode 0600). Residual: someone who watches the request link can answer again after each reject (see the threat model) |
@@ -106,7 +108,7 @@ promoting it widely:
 |---|---|
 | Fix label spoofing | Fixed in 0.2.0 (pentest 2) |
 | Fix the CLI environment takeover | Fixed in 0.2.0 (pentest 1) |
-| Decide on availability | Mitigated (pentest 3); use Workers Paid for public instances |
+| Decide on availability | Operator setting (pentest 3): use Workers Paid for public instances |
 | Minimum TLS 1.2 and JavaScript Detections off, then path-scope `script-src` | Operator settings (pentest 8, 9); path-scoping not adopted |
 
 ## Security check, 2026-10-22
@@ -130,6 +132,25 @@ What held up, checked again: one success out of 25 parallel opens and 25 paralle
 reopen racing an open left a consistent state; no CORS headers, preflights refused; bodies over 64 KiB refused;
 errors carry only a short code; the browser code still has no HTML sinks; no dependency advisories; no secrets in the
 history.
+
+## Security review, 2026-12-26
+
+A review of the 0.4.0 code by the project's own team, with experiments against local test servers. It is not an
+independent audit. Numbers are this page's own.
+
+| # | Finding | Severity | Status | How |
+|---|---|---|---|---|
+| 1 | The server checks only the first and last line of an answer. For a broken one the age library's error quotes what it read, and the CLI printed it, so whoever answered a request first could put their own text in front of the person or assistant running `pull` | Medium | Fixed in 0.4.1 | Only the id and the next step are printed. The last-resort handler prints an error's name, not its message, and `push` prints ssh's exit status, not the remote side's words |
+| 2 | One address can use up the 100,000 Worker requests a day of the free plan, which stops the instance until 00:00 UTC. The documentation said it took a distributed attacker | Medium | Operator setting; documentation fixed in 0.4.1 | The limits run inside the Worker, after the request is counted. Use Workers Paid; a zone rate limiting rule narrows the risk. See [Known limits](threat-model.md#quota-exhaustion-on-the-free-plan) |
+| 3 | `bun run verify` said ok to a tampered page: a `>` inside a quoted value ended the script tag for its text pattern, and a directive added beside `script-src` (`script-src-attr 'unsafe-inline'`) was not read | Medium | Fixed in 0.4.1 | Tags and attributes are listed with `HTMLRewriter`, a `<script` it does not read as a tag is refused, and the policy header must equal the one in `src/worker/csp.ts` |
+| 4 | Found while fixing 3. verify also accepted: a page served as UTF-16 (the check read other text than the browser); an escaped `srcdoc` frame, whose same-origin scripts the policy allows; an HTTP redirect, which keeps the key after the `#`, a `Refresh` header or a meta refresh; and a link with `ping`, which sends the page's address, key included. The policy stops none of these | Medium | Fixed in 0.4.1 | Redirects are not followed, pages must be UTF-8, and the others are refused |
+| 5 | An answer ending in a backslash, written to an env file in single quotes, made Bun read past the closing quote and take the following settings into the value | Low | Fixed in 0.4.1 | A value that ends in a backslash, or has two in a row (python-dotenv reads those as one), is refused, with the advice to use `--raw` |
+| 6 | A tampered site could name an older commit. The documented steps checked it out before running `verify`, so the older, weaker check said it was verified | Low | Fixed in 0.4.1 | `verify` suggests no checkout after a failed page, and the guides run the newest release's `verify` first |
+| 7 | A value starting with `=`, or holding `:=`, was written to an env file without quotes. zsh reads that as a command: its error printed part of a stranger's text, and that setting and every one after it were dropped | Low | Fixed in 0.4.1 | Such a value is quoted. Any other `=` stays bare, because `docker run --env-file` keeps quotes as part of the value |
+| 8 | When `push` could not write the remote file, a private copy with the new value stayed beside it | Low | Fixed in 0.4.1 | The remote script removes its temporary file however it ends |
+
+verify still checks only what is served to its own request, and not the HTML layout or the stylesheet; see
+[what it checks](threat-model.md#what-bun-run-verify-checks).
 
 ## Reporting new findings
 

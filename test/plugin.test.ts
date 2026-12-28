@@ -44,7 +44,7 @@ describe("the manifests", () => {
 // `version` in plugin.json pins users: a changed command or skill reaches nobody until it is raised. This pair records
 // what the shipped command and skill hashed to at that version. When this test fails after you changed either one:
 // raise "version" in plugin.json, then put the new version and the new hash here (the failure message prints it).
-const RELEASED = { version: "0.1.0", sha256: "3ccd2e924355e46a1bb36cb103cc0eeaa8c9fcf8097acd38f89d526071b16fc3" };
+const RELEASED = { version: "0.1.1", sha256: "0735af3a4c6ac6b938bd7afacf8b75e9e8be65cb7de95f4a35d40c4f241a3596" };
 const releasedHash = () => createHash("sha256").update(readFileSync(SHIPPED)).update("\0").update(readFileSync(join(PLUGIN, "skills/request-secret/SKILL.md"))).digest("hex");
 
 describe("the privacy statement", () => {

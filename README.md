@@ -92,8 +92,9 @@ In short:
   `require-trusted-types-for 'script'`. All scripts and the stylesheet carry Subresource Integrity (sha384). There are
   no third-party scripts, fonts, analytics or cookies. Other headers: `Referrer-Policy: no-referrer`, HSTS,
   `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `nosniff`, `X-Frame-Options: DENY`.
-- Per-IP and global rate limits protect the service. IP addresses are hashed with a daily salt (IPv6 per /64) and
-  never stored raw. Workers Logs are off in the shipped configuration.
+- Per-IP and global rate limits protect the service, though not the daily request quota of Cloudflare's free plan
+  ([details](docs/threat-model.md#quota-exhaustion-on-the-free-plan)). IP addresses are hashed with a daily salt (IPv6
+  per /64) and never stored raw. Workers Logs are off in the shipped configuration.
 - The server keeps daily totals: per UTC day, how many one-time links and requests were created, requests filled and
   links opened (400 days of history). A counter is a day, a kind and a number, with no address, hash, id or label. Only
   the operator can read them (`vienkartine stats`), and the page says that they exist.
@@ -111,8 +112,8 @@ Known limits, stated plainly:
 - Whoever gets a one-time link first can open it. The real recipient then sees that it was already opened.
 - Cloudflare account holders can restore deleted Durable Object data for up to 30 days. Deleted ciphertext is useless
   without the key, but a link kept in a mailbox or chat is that key.
-- On the Workers free plan, a distributed attacker can exhaust the daily quotas. Public instances should use Workers
-  Paid.
+- On the Workers free plan, a single address can use up the day's requests of the whole Cloudflare account. A public
+  instance belongs on Workers Paid.
 
 The full analysis (assets, actors, mitigations, limits, operator checklist) is in
 [docs/threat-model.md](docs/threat-model.md). Reports of vulnerabilities go through [SECURITY.md](SECURITY.md).
@@ -194,8 +195,8 @@ Behavior worth knowing:
   value in an env file, the previous file is kept as `<file>.vienkartine.bak`.
 - The save target is checked before the secret is opened. If saving still fails afterwards, the value is written to
   `VIENKARTINE_HOME/recovered/<id>.txt` (mode 0600) so that it is not lost; delete it after you have moved the value.
-- Values containing `'`, `$`, a line break or a control character cannot go into an env file safely and must be
-  saved with `--raw FILE`.
+- Values containing `'`, `$`, a line break, a control character, or a backslash at the end or two in a row cannot go
+  into an env file safely and must be saved with `--raw FILE`; `push` refuses them.
 - `request` stores the private key of each pending request in `VIENKARTINE_HOME/requests/`, and `send` stores a manage
   token in `VIENKARTINE_HOME/sent/`. These files are plaintext (mode 0600) until the item expires or `status` finds it
   gone.
@@ -247,8 +248,8 @@ It never reads `~/.config/vienkartine/`, where the private keys of pending reque
 exception is sourcing a file in `secrets/` inside the single command that needs the variable. It uses
 only `request`, `pull`, `status`, `reject` and `revoke`, never `send`, `open` or `push`: those handle secrets the
 assistant should not hold, and `send --print` is the one command that prints a link that unlocks a secret. For
-passwords, PEM or JSON keys, and anything with a `$`, a quote or a line break, it asks for a raw file (`--raw`), because
-an env file cannot hold those.
+passwords, PEM or JSON keys, and anything with a `$`, a quote, a backslash or a line break, it asks for a raw file
+(`--raw`), because an env file cannot hold some of those.
 
 **What this protects, and what it does not.** Claude Code's documentation says: "Transcripts and history are not
 encrypted at rest." Anything that passes through a tool or the chat is written there, as plaintext. The point of the
@@ -310,19 +311,23 @@ as the hosted instance does (`product: { lt: "Vienkartinė nuoroda", en: "Areza 
 ## Verifying a deployment
 
 Every page carries `<meta name="vk-version">` and `<meta name="vk-commit">`, and shows both in the footer. To check
-that an instance serves the JavaScript of that commit:
+that an instance serves the JavaScript of that commit, run the newest release's `verify` first. The commit's name comes
+from the site itself, and an older `verify` checks less.
 
 ```bash
 git clone https://github.com/areza-digital/one-time-secret-link && cd one-time-secret-link
-git checkout <commit from the footer>
+bun install
+bun run verify https://secret.areza.digital   # if the commits differ, it ends by naming the one to check out
+git checkout <that commit>                    # only if every page above said ok
 bun install
 bun run verify https://secret.areza.digital
 ```
 
 The script rebuilds the JavaScript and compares it byte for byte with what the site serves, checks the Subresource
-Integrity values, checks that the Content-Security-Policy allows only same-origin scripts, and checks that no page references a
-script outside `/assets/`. It checks both landing pages and the six pages that open links and requests (`/s`, `/r`, `/o`
-and their `/en` versions). Use the same Bun version as `package.json` (`bun@1.4.2`); the script warns if it differs.
+Integrity values, checks that the Content-Security-Policy is exactly the one in this repository, and checks that no page
+references a script outside `/assets/`, redirects, or says it is not UTF-8. It checks both landing pages and the six
+pages that open links and requests (`/s`, `/r`, `/o` and their `/en` versions). Use the same Bun version as
+`package.json` (`bun@1.4.2`); the script warns if it differs.
 It is a point-in-time check of the JavaScript only, not of the HTML or the stylesheet. What it does not cover is listed
 in [docs/threat-model.md](docs/threat-model.md#what-bun-run-verify-checks).
 
